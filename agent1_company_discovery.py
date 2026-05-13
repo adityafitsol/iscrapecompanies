@@ -15,11 +15,14 @@ import json
 import logging
 import re
 import time
+from datetime import datetime
 from typing import Optional
 
-from config import BRSR_YEARS, BRSR_REGULATORY_CONTEXT, RAW_DIR
+from config import BRSR_YEARS, BRSR_REGULATORY_CONTEXT, RAW_DIR, FINAL_DIR
 from checkpoint_manager import CheckpointManager
 from vertex_client import GeminiClient
+
+LIVE_JSON = FINAL_DIR / "companies_all_years.json"
 
 logger = logging.getLogger(__name__)
 
@@ -190,6 +193,51 @@ class CompanyDiscoveryAgent:
         with open(path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
 
+    def _flush_live_json(self):
+        """Rewrite the live companies_all_years.json from the DB after each batch."""
+        snapshot = {
+            "_meta": {
+                "updated_at": datetime.utcnow().isoformat() + "Z",
+                "years": list(BRSR_YEARS.keys()),
+            }
+        }
+        total = 0
+        for y in BRSR_YEARS.keys():
+            rows = self.checkpoint.get_companies_for_year(y)
+            companies = []
+            for r in rows:
+                companies.append({
+                    "name":               r["name"],
+                    "symbol":             r["symbol"],
+                    "cin":                r["cin"],
+                    "exchange":           r["exchange"],
+                    "sector":             r["sector"],
+                    "market_cap_rank":    r["market_cap_rank"],
+                    "brsr_report_url":    r["brsr_url"],
+                    "annual_report_url":  r["annual_url"],
+                    "source_url":         r["source_url"],
+                })
+            snapshot[str(y)] = {
+                "fiscal_year":              BRSR_YEARS[y],
+                "regulatory_requirement":   BRSR_REGULATORY_CONTEXT[y],
+                "total_found":              len(companies),
+                "companies":                companies,
+            }
+            total += len(companies)
+        snapshot["_meta"]["total_companies"] = total
+
+        tmp = LIVE_JSON.with_suffix(".json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(snapshot, f, ensure_ascii=False, indent=2)
+        tmp.replace(LIVE_JSON)   # atomic rename
+
+    def _persist_batch(self, year: int, companies: list):
+        """Save a batch to DB and immediately flush the live JSON."""
+        for co in companies:
+            cid = self.checkpoint.upsert_company(co, year)
+            self.checkpoint.create_job(cid, year)
+        self._flush_live_json()
+
     def discover_year(self, year: int) -> int:
         if self._already_done(year):
             return len(self.checkpoint.get_companies_for_year(year))
@@ -200,7 +248,6 @@ class CompanyDiscoveryAgent:
 
         logger.info(f"═══ Agent 1: Discovering companies for {fy_label} ═══")
 
-        all_companies: list[dict] = []
         all_citations: list[dict] = []
 
         # ── Step 1: Main discovery batch ──────────────────────────────────
@@ -215,8 +262,8 @@ class CompanyDiscoveryAgent:
             all_citations.extend(citations)
             companies_raw = parsed.get("companies", []) if isinstance(parsed, dict) else parsed
             companies = _clean_companies(companies_raw if isinstance(companies_raw, list) else [])
-            all_companies.extend(companies)
-            logger.info(f"  Main batch: {len(companies)} companies")
+            self._persist_batch(year, companies)
+            logger.info(f"  Main batch: {len(companies)} companies → JSON updated")
             self._save_raw(year, "main_batch", parsed)
         except Exception as e:
             logger.error(f"  Main batch failed: {e}")
@@ -228,8 +275,8 @@ class CompanyDiscoveryAgent:
             )
             all_citations.extend(cit2)
             universe = _clean_companies(parsed2 if isinstance(parsed2, list) else [])
-            all_companies.extend(universe)
-            logger.info(f"  NIFTY 1000 universe: {len(universe)} companies")
+            self._persist_batch(year, universe)
+            logger.info(f"  NIFTY 1000 universe: {len(universe)} companies → JSON updated")
             self._save_raw(year, "nifty1000", parsed2)
         except Exception as e:
             logger.warning(f"  NIFTY 1000 fetch failed: {e}")
@@ -242,24 +289,18 @@ class CompanyDiscoveryAgent:
                 )
                 all_citations.extend(cit3)
                 sector_cos = _clean_companies(parsed3 if isinstance(parsed3, list) else [])
-                all_companies.extend(sector_cos)
-                logger.info(f"  Sector '{sector}': +{len(sector_cos)}")
+                self._persist_batch(year, sector_cos)
+                logger.info(f"  Sector '{sector}': +{len(sector_cos)} → JSON updated")
                 self._save_raw(year, f"sector_{sector.replace(' ', '_')[:20]}", parsed3)
             except Exception as e:
                 logger.warning(f"  Sector '{sector}' failed: {e}")
 
-        # ── Deduplicate and persist ───────────────────────────────────────
-        final_companies = _clean_companies(all_companies)   # re-dedup across all batches
-        logger.info(f"  Total unique companies for {fy_label}: {len(final_companies)}")
-
-        for co in final_companies:
-            cid = self.checkpoint.upsert_company(co, year)
-            self.checkpoint.create_job(cid, year)
-
         # Save citations alongside
         self._save_raw(year, "all_citations", all_citations)
 
-        return len(final_companies)
+        total = len(self.checkpoint.get_companies_for_year(year))
+        logger.info(f"  Total unique companies for {fy_label}: {total}")
+        return total
 
     def run(self, years: Optional[list] = None) -> dict:
         target_years = years or list(BRSR_YEARS.keys())

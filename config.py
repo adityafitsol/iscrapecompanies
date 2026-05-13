@@ -15,6 +15,7 @@ MODEL_ID = "gemini-2.5-pro"
 
 # BRSR reporting years → fiscal year labels
 BRSR_YEARS = {
+    2021: "FY 2020-21",
     2022: "FY 2021-22",
     2023: "FY 2022-23",
     2024: "FY 2023-24",
@@ -23,6 +24,7 @@ BRSR_YEARS = {
 
 # SEBI BRSR regulatory context per year
 BRSR_REGULATORY_CONTEXT = {
+    2021: "BRR (Business Responsibility Report) — predecessor of BRSR — required for top 1000 NSE-listed companies by market cap (SEBI Circular CIR/CFD/CMD/10/2015). Early adopters also filed voluntary BRSR.",
     2022: "Voluntary BRSR for top 1000 NSE-listed companies by market cap (SEBI Circular SEBI/HO/CFD/CMD-2/P/CIR/2021/562)",
     2023: "Mandatory BRSR for top 1000 NSE-listed companies by market cap (SEBI Circular SEBI/HO/CFD/CMD-2/P/CIR/2021/562)",
     2024: "Mandatory BRSR + BRSR Core mandatory for top 150 companies by market cap (SEBI Circular SEBI/HO/CFD/CFD-SEC-2/P/CIR/2023/122)",
